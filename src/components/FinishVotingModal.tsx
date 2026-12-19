@@ -21,7 +21,7 @@ import { GameThumbnail } from './GameThumbnail';
 import { formatHistoryDate } from '../utils/formatDate';
 import { formatCopPrice, parseCopInputToCents } from '../services/steamStoreApi';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap';
-import enebaLogoUrl from '../assets/eneba-logo.svg';
+import { EnebaIcon } from './EnebaIcon';
 
 // ============================================================
 // Funciones puras auxiliares para reducir complejidad cognitiva
@@ -194,17 +194,6 @@ function buildFinishedSessionData(
 // ============================================================
 // Subcomponentes de presentación para modularizar el modal
 // ============================================================
-
-export const EnebaIcon: React.FC<{ className?: string }> = ({ className = '' }) => (
-  <img
-    src={enebaLogoUrl}
-    alt="Eneba"
-    className={`eneba-logo-img ${className}`}
-    width={16}
-    height={16}
-    loading="eager"
-  />
-);
 
 interface WinningGamePreviewProps {
   winningGame: Game;

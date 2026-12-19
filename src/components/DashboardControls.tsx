@@ -1,13 +1,28 @@
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { FaCog } from 'react-icons/fa';
-import { FinishVotingModal } from './FinishVotingModal';
-import { VotingHistoryModal } from './VotingHistoryModal';
 import { DeleteUserConfirmModal } from './DeleteUserConfirmModal';
-import { AdminPinModal } from './AdminPinModal';
 import { ResetAuraConfirmModal } from './ResetAuraConfirmModal';
 import type { Voter, VotingHistoryRecord, FreezePriceState, GameResult } from '../types/voting';
 import type { AuthResult } from '../services/accessControl';
+
+const AdminPinModal = lazy(() =>
+  import('./AdminPinModal').then((module) => ({
+    default: module.AdminPinModal,
+  }))
+);
+
+const FinishVotingModal = lazy(() =>
+  import('./FinishVotingModal').then((module) => ({
+    default: module.FinishVotingModal,
+  }))
+);
+
+const VotingHistoryModal = lazy(() =>
+  import('./VotingHistoryModal').then((module) => ({
+    default: module.VotingHistoryModal,
+  }))
+);
 
 interface GearButtonProps {
   canManageContent: boolean;
@@ -170,29 +185,75 @@ export const DashboardModals: React.FC<DashboardModalsProps> = ({
   <>
     <AnimatePresence>
       {canManageContent && showFinishModal && hasWinner && (
-        <FinishVotingModal
-          key="finish-modal"
-          allResults={results}
-          voters={voters}
-          isPrecioCongelado={freezeState.isPrecioCongelado}
-          precioCongelado={freezeState.precioCongelado}
-          descuentoCongelado={freezeState.descuentoCongelado}
-          precioCongeladoFormatted={freezeState.precioCongeladoFormatted}
-          onConfirmFinish={onConfirmFinish}
-          onClose={onCloseFinishModal}
-        />
+        <Suspense
+          key="finish-modal-suspense"
+          fallback={
+            <div
+              className="modal-backdrop bottom-sheet-backdrop"
+              role="status"
+              aria-live="polite"
+              aria-label="Cargando cierre de votación"
+            >
+              <button
+                type="button"
+                className="modal-backdrop-close"
+                onClick={onCloseFinishModal}
+                aria-label="Cerrar modal"
+              />
+              <div className="loading-container" style={{ minHeight: 'auto' }}>
+                <div className="loading-spinner" aria-hidden="true" />
+                <span className="loading-text">Cargando cierre de votación...</span>
+              </div>
+            </div>
+          }
+        >
+          <FinishVotingModal
+            key="finish-modal"
+            allResults={results}
+            voters={voters}
+            isPrecioCongelado={freezeState.isPrecioCongelado}
+            precioCongelado={freezeState.precioCongelado}
+            descuentoCongelado={freezeState.descuentoCongelado}
+            precioCongeladoFormatted={freezeState.precioCongeladoFormatted}
+            onConfirmFinish={onConfirmFinish}
+            onClose={onCloseFinishModal}
+          />
+        </Suspense>
       )}
 
       {showHistoryModal && (
-        <VotingHistoryModal
-          key="history-modal"
-          history={history}
-          onClearHistory={onClearHistory}
-          onDeleteRecord={onDeleteHistoryRecord}
-          onUpdateRecord={onUpdateHistoryRecord}
-          onClose={onCloseHistoryModal}
-          canManageContent={canManageContent}
-        />
+        <Suspense
+          key="history-modal-suspense"
+          fallback={
+            <div
+              className="modal-backdrop bottom-sheet-backdrop"
+              role="status"
+              aria-live="polite"
+              aria-label="Cargando historial de votaciones"
+            >
+              <button
+                type="button"
+                className="modal-backdrop-close"
+                onClick={onCloseHistoryModal}
+                aria-label="Cerrar historial"
+              />
+              <div className="loading-container" style={{ minHeight: 'auto' }}>
+                <div className="loading-spinner" aria-hidden="true" />
+                <span className="loading-text">Cargando historial...</span>
+              </div>
+            </div>
+          }
+        >
+          <VotingHistoryModal
+            key="history-modal"
+            history={history}
+            onClearHistory={onClearHistory}
+            onDeleteRecord={onDeleteHistoryRecord}
+            onUpdateRecord={onUpdateHistoryRecord}
+            onClose={onCloseHistoryModal}
+            canManageContent={canManageContent}
+          />
+        </Suspense>
       )}
 
       {canManageContent && voterToDelete && (
@@ -215,11 +276,34 @@ export const DashboardModals: React.FC<DashboardModalsProps> = ({
 
     <AnimatePresence>
       {showPinModal && (
-        <AdminPinModal
-          key="admin-pin-modal"
-          onCancel={onPinCancel}
-          onAuthenticate={onPinSubmit}
-        />
+        <Suspense
+          key="admin-pin-modal-suspense"
+          fallback={
+            <div
+              className="modal-backdrop bottom-sheet-backdrop"
+              role="status"
+              aria-live="polite"
+              aria-label="Cargando acceso de administrador"
+            >
+              <button
+                type="button"
+                className="modal-backdrop-close"
+                onClick={onPinCancel}
+                aria-label="Cerrar modal"
+              />
+              <div className="loading-container" style={{ minHeight: 'auto' }}>
+                <div className="loading-spinner" aria-hidden="true" />
+                <span className="loading-text">Cargando verificación...</span>
+              </div>
+            </div>
+          }
+        >
+          <AdminPinModal
+            key="admin-pin-modal"
+            onCancel={onPinCancel}
+            onAuthenticate={onPinSubmit}
+          />
+        </Suspense>
       )}
     </AnimatePresence>
   </>

@@ -7,7 +7,7 @@ import { fetchSteamGameDetails, formatCopPrice } from '../services/steamStoreApi
 import { GameThumbnail } from './GameThumbnail';
 import { getGameImageFallbacks, fixSteamCoverUrl } from '../utils/steamImages';
 import { FreezePriceButton } from './FreezePriceButton';
-import { EnebaIcon } from './FinishVotingModal';
+import { EnebaIcon } from './EnebaIcon';
 
 interface WinnerBannerProps {
   /**

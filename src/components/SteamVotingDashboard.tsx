@@ -1,9 +1,8 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef, useSyncExternalStore } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, useSyncExternalStore, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Header } from './Header';
 import { UserCard } from './UserCard';
 import { WinnerBanner } from './WinnerBanner';
-import { GameSearchEditor } from './GameSearchEditor';
 import { InstallPrompt } from './InstallPrompt';
 import { DashboardSkeleton } from './DashboardSkeleton';
 import { DashboardGearButton, DashboardTopActionNavigation, DashboardHistoryFooterButton, DashboardModals } from './DashboardControls';
@@ -11,6 +10,12 @@ import { SyncIndicator } from './SyncIndicator';
 import { InitialLoadErrorView } from './InitialLoadErrorView';
 import { AdminSessionBadge } from './AdminSessionBadge';
 import { EditModeTopBar } from './EditModeTopBar';
+
+const GameSearchEditor = lazy(() =>
+  import('./GameSearchEditor').then((module) => ({
+    default: module.GameSearchEditor,
+  }))
+);
 
 import { useAdminAuth } from '../hooks/useAdminAuth';
 import { useVotersDragAndDrop } from '../hooks/useVotersDragAndDrop';
@@ -437,15 +442,31 @@ export const SteamVotingDashboard: React.FC = () => {
               exit={{ opacity: 0, y: -15, height: 0 }}
               transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
             >
-              <GameSearchEditor
-                gamesMap={gamesMap}
-                onUpdateGame={handleUpdateGame}
-                onAddGame={handleAddGame}
-                onDeleteGame={handleDeleteGame}
-                minGames={MIN_GAMES}
-                maxGames={MAX_GAMES}
-                disabled={isImporting}
-              />
+              <Suspense
+                fallback={
+                  <div
+                    className="game-search-editor-container"
+                    role="status"
+                    aria-live="polite"
+                    aria-label="Cargando editor de juegos"
+                  >
+                    <div className="loading-container" style={{ minHeight: '140px', gap: '12px' }}>
+                      <div className="loading-spinner" aria-hidden="true" />
+                      <span className="loading-text">Cargando editor de juegos...</span>
+                    </div>
+                  </div>
+                }
+              >
+                <GameSearchEditor
+                  gamesMap={gamesMap}
+                  onUpdateGame={handleUpdateGame}
+                  onAddGame={handleAddGame}
+                  onDeleteGame={handleDeleteGame}
+                  minGames={MIN_GAMES}
+                  maxGames={MAX_GAMES}
+                  disabled={isImporting}
+                />
+              </Suspense>
             </motion.div>
           )}
         </AnimatePresence>

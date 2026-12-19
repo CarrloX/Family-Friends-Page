@@ -7,7 +7,7 @@ import { HistoryListItem } from './HistoryListItem';
 import { HistoryCompetitorsCarousel } from './HistoryCompetitorsCarousel';
 import { VoterSnapshotRow } from './VoterSnapshotRow';
 import { GameThumbnail } from './GameThumbnail';
-import { EnebaIcon } from './FinishVotingModal';
+import { EnebaIcon } from './EnebaIcon';
 import { formatHistoryDate } from '../utils/formatDate';
 import { formatCopPrice, parseCopInputToCents } from '../services/steamStoreApi';
 

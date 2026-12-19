@@ -5,7 +5,7 @@ import type { Game, PurchasePlatform } from '../types/voting';
 import { searchSteamStore, fetchSteamGameDetails, formatCopPrice, parseCopInputToCents, type SteamSearchResultItem } from '../services/steamStoreApi';
 import { GameThumbnail } from './GameThumbnail';
 import { getSteamPlaceholderSvg } from '../utils/steamImages';
-import { EnebaIcon } from './FinishVotingModal';
+import { EnebaIcon } from './EnebaIcon';
 
 interface GameSearchEditorProps {
   gamesMap: Record<string, Game>;

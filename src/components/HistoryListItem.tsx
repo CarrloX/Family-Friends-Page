@@ -5,7 +5,7 @@ import type { VotingHistoryRecord } from '../types/voting';
 import { GameThumbnail } from './GameThumbnail';
 import { formatHistoryDate } from '../utils/formatDate';
 import { formatCopPrice } from '../services/steamStoreApi';
-import { EnebaIcon } from './FinishVotingModal';
+import { EnebaIcon } from './EnebaIcon';
 
 interface HistoryListItemProps {
   rec: VotingHistoryRecord;

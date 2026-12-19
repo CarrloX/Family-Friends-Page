@@ -60,8 +60,28 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{html,js,css,ico,png,svg,woff2}'],
+        globIgnores: [
+          '**/GameSearchEditor-*.js',
+          '**/FinishVotingModal-*.js',
+          '**/AdminPinModal-*.js',
+          '**/firebaseAuthClient-*.js',
+        ],
         cleanupOutdatedCaches: true,
         runtimeCaching: [
+          {
+            urlPattern: /\/assets\/(?:GameSearchEditor|FinishVotingModal|AdminPinModal|firebaseAuthClient)-[^/]+\.js$/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'admin-lazy-chunks',
+              expiration: {
+                maxEntries: 10,
+                maxAgeSeconds: 30 * 24 * 60 * 60, // 30 días
+              },
+              cacheableResponse: {
+                statuses: [200],
+              },
+            },
+          },
           {
             urlPattern: /\.(?:woff2?|ttf|otf|eot)$/i,
             handler: 'CacheFirst',

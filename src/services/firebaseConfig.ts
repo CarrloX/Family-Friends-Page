@@ -1,19 +1,23 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, type Firestore } from 'firebase/firestore';
 import {
-  getAuth,
-  signInWithEmailAndPassword,
-  signOut,
-  onAuthStateChanged,
-  getIdTokenResult,
-  type Auth,
-  type User,
-} from 'firebase/auth';
-import {
   initializeAppCheck,
   ReCaptchaV3Provider,
   type AppCheck,
 } from 'firebase/app-check';
+import type { Auth, User, FirebaseAuthClient } from './firebaseAuthClient';
+
+const AUTH_SESSION_HINT_KEY = 'family-friends-auth-session-v1';
+
+type AuthSessionHint = 'pending' | 'authenticated' | 'no-session';
+
+interface CachedAuthUserSnapshot {
+  uid: string;
+  email: string | null;
+  isAnonymous: boolean;
+}
+
+type AuthStateListener = (user: User | null, isAdmin: boolean) => void;
 
 /**
  * Configuración de Firebase Firestore y Auth.
@@ -32,8 +36,119 @@ const firebaseConfig = {
 let app: FirebaseApp | null = null;
 let db: Firestore | null = null;
 let auth: Auth | null = null;
+let authClient: FirebaseAuthClient | null = null;
+let authInitPromise: Promise<FirebaseAuthClient | null> | null = null;
+let authStateUnsubscribe: (() => void) | null = null;
+let hasReceivedInitialAuthState = false;
+let isGlobalAuthListenersAttached = false;
+const authStateListeners = new Set<AuthStateListener>();
 let appCheck: AppCheck | null = null;
 let isConfigured = false;
+
+/**
+ * Lee el marcador propio y versionado de la aplicación.
+ * - Retorna `'authenticated' | 'pending' | 'no-session'` si el almacenamiento está disponible.
+ * - Si no existe o contiene un valor inválido, retorna `'pending'` para ejecutar la comprobación de migración.
+ * - Si el almacenamiento no está disponible (error/bloqueo), retorna `null` (fail-closed: solo carga bajo demanda).
+ *
+ * IMPORTANTE: Este marcador es exclusivamente una señal de carga; NUNCA concede permisos.
+ */
+function readAuthSessionHint(): AuthSessionHint | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  try {
+    const raw = window.localStorage.getItem(AUTH_SESSION_HINT_KEY);
+    if (raw === 'authenticated' || raw === 'no-session' || raw === 'pending') {
+      return raw;
+    }
+    return 'pending';
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Escribe de forma segura el marcador propio de sesión en localStorage.
+ */
+function writeAuthSessionHint(hint: AuthSessionHint): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.setItem(AUTH_SESSION_HINT_KEY, hint);
+  } catch {
+    // Almacenamiento no disponible o cuota agotada: mantener comportamiento fail-closed sin romper la app.
+  }
+}
+
+/**
+ * Determina si se debe precargar automáticamente Firebase Auth al montar el dashboard.
+ * Solo decide si iniciar la carga del módulo; NUNCA concede permisos.
+ */
+export function shouldAutoLoadAuth(): boolean {
+  const hint = readAuthSessionHint();
+  return hint === 'authenticated' || hint === 'pending';
+}
+
+function handleCrossTabStorageEvent(event: StorageEvent): void {
+  if (event.key !== AUTH_SESSION_HINT_KEY) {
+    return;
+  }
+  if (typeof window !== 'undefined' && event.storageArea && event.storageArea !== window.localStorage) {
+    return;
+  }
+
+  if (event.newValue === 'authenticated' || event.newValue === 'pending') {
+    // Nunca otorga permisos por sí mismo: solo dispara la carga real de Firebase Auth
+    // para que onAuthStateChanged + Custom Claims validen la sesión.
+    if (!authClient && !authInitPromise && app && isConfigured) {
+      void ensureAuthInitialized().catch(() => {
+        notifyAuthStateListeners(null, false);
+      });
+    }
+    return;
+  }
+
+  if (event.newValue === 'no-session') {
+    // Invalidación fail-closed inmediata si otra pestaña cerró sesión.
+    latestAuthOperationId++;
+    clearCachedAuthorization();
+    notifyAuthStateListeners(null, false);
+  }
+}
+
+function handleOnlineRetryEvent(): void {
+  if (authStateListeners.size === 0 || authClient || authInitPromise) {
+    return;
+  }
+  if (!app || !isConfigured) {
+    return;
+  }
+  if (shouldAutoLoadAuth()) {
+    void ensureAuthInitialized().catch(() => {
+      notifyAuthStateListeners(null, false);
+    });
+  }
+}
+
+function attachGlobalAuthListeners(): void {
+  if (typeof window === 'undefined' || isGlobalAuthListenersAttached || authStateListeners.size === 0) {
+    return;
+  }
+  window.addEventListener('storage', handleCrossTabStorageEvent);
+  window.addEventListener('online', handleOnlineRetryEvent);
+  isGlobalAuthListenersAttached = true;
+}
+
+function detachGlobalAuthListeners(): void {
+  if (typeof window === 'undefined' || !isGlobalAuthListenersAttached || authStateListeners.size > 0) {
+    return;
+  }
+  window.removeEventListener('storage', handleCrossTabStorageEvent);
+  window.removeEventListener('online', handleOnlineRetryEvent);
+  isGlobalAuthListenersAttached = false;
+}
 
 /**
  * Comprueba si las credenciales de Firebase configuradas son válidas (no de ejemplo ni vacías).
@@ -108,7 +223,6 @@ export function initFirebase(): { db: Firestore | null; isConfigured: boolean } 
         tabManager: persistentMultipleTabManager(),
       }),
     });
-    auth = getAuth(app);
     isConfigured = true;
     appCheck = setupAppCheck(app);
 
@@ -122,6 +236,13 @@ export function initFirebase(): { db: Firestore | null; isConfigured: boolean } 
     app = null;
     db = null;
     auth = null;
+    authClient = null;
+    authInitPromise = null;
+    if (authStateUnsubscribe) {
+      authStateUnsubscribe();
+      authStateUnsubscribe = null;
+    }
+    hasReceivedInitialAuthState = false;
     appCheck = null;
     isConfigured = false;
   }
@@ -151,40 +272,81 @@ export function getFirestoreInstance(): Firestore | null {
 }
 
 /**
- * Retorna la instancia actual de Auth, o null si no está configurada.
+ * Retorna la instancia actual de Auth si ya fue cargada de forma diferida, o null si aún no se inicializó.
  */
 export function getAuthInstance(): Auth | null {
-  if (!app) {
-    initFirebase();
-  }
   return auth;
 }
 
 /**
- * Verifica si Firebase está configurado y listo para usar (tanto Firestore como Auth).
- * Inicializa automáticamente si es la primera vez que se llama.
+ * Inicializador asíncrono singleton de Firebase Auth.
+ * Garantiza una única descarga e inicialización simultánea del módulo.
+ * Si falla la importación dinámica o la inicialización, limpia `authInitPromise` para permitir reintentos
+ * y conserva el marcador `'pending'` / `'authenticated'` cuando corresponde.
+ */
+export function ensureAuthInitialized(): Promise<FirebaseAuthClient | null> {
+  if (!app) {
+    initFirebase();
+  }
+  if (!app || !isConfigured) {
+    return Promise.resolve(null);
+  }
+  if (authClient) {
+    return Promise.resolve(authClient);
+  }
+  if (authInitPromise) {
+    return authInitPromise;
+  }
+
+  const currentApp = app;
+  authInitPromise = import('./firebaseAuthClient')
+    .then((mod) => {
+      const client = mod.createFirebaseAuthClient(currentApp);
+      authClient = client;
+      auth = client.auth;
+      attachAuthStateListener(client);
+      return client;
+    })
+    .catch((err) => {
+      authInitPromise = null;
+      authClient = null;
+      auth = null;
+      if (readAuthSessionHint() === 'pending') {
+        writeAuthSessionHint('pending');
+      }
+      if (import.meta.env.DEV) {
+        console.warn('[System] No fue posible inicializar el módulo de autenticación:', err);
+      }
+      throw err;
+    });
+
+  return authInitPromise;
+}
+
+/**
+ * Verifica si Firebase está configurado y listo para usar Firestore.
+ * Auth se carga bajo demanda y no bloquea la disponibilidad de Firestore.
  */
 export function isFirebaseReady(): boolean {
   if (!app) {
     initFirebase();
   }
-  return isConfigured && db !== null && auth !== null;
+  return isConfigured && db !== null;
 }
 
 /**
- * Retorna el usuario actual de Firebase o null si no hay sesión iniciada.
+ * Retorna el usuario actual de Firebase si Auth ya fue inicializado, o null en caso contrario.
  */
 export function getCurrentUser(): User | null {
-  const authInstance = getAuthInstance();
-  return authInstance?.currentUser ?? null;
+  return auth?.currentUser ?? null;
 }
 
 /**
- * Verifica si el usuario actual está genuinamente autenticado (no anónimo).
+ * Verifica si el usuario actual está genuinamente autenticado (no anónimo)
+ * usando únicamente el estado validado en memoria por Firebase Auth.
  */
 export function isUserAuthenticated(): boolean {
-  const user = getCurrentUser();
-  return Boolean(user && !user.isAnonymous);
+  return Boolean(cachedAuthUserSnapshot && !cachedAuthUserSnapshot.isAnonymous);
 }
 
 /**
@@ -210,8 +372,7 @@ export function getConfiguredAdminEmail(): string {
  * Obtiene el email del usuario autenticado actualmente en Firebase Auth.
  */
 export function getCurrentUserEmail(): string | null {
-  const user = getCurrentUser();
-  return user ? user.email : null;
+  return cachedAuthUserSnapshot ? cachedAuthUserSnapshot.email : null;
 }
 
 /**
@@ -220,14 +381,28 @@ export function getCurrentUserEmail(): string | null {
 export const getCurrentAdminEmail = getCurrentUserEmail;
 
 // ─── Estado en memoria de autorización (Custom Claims) ───────────────
+let cachedAuthUserSnapshot: CachedAuthUserSnapshot | null = null;
 let cachedUserUid: string | null = null;
 let cachedIsAdmin = false;
 let cachedClaims: Record<string, unknown> = {};
 
 function clearCachedAuthorization(): void {
+  cachedAuthUserSnapshot = null;
   cachedUserUid = null;
   cachedIsAdmin = false;
   cachedClaims = {};
+}
+
+function setCachedAuthUserSnapshot(user: User | null): void {
+  if (user && !user.isAnonymous) {
+    cachedAuthUserSnapshot = {
+      uid: user.uid,
+      email: user.email,
+      isAnonymous: user.isAnonymous,
+    };
+  } else {
+    cachedAuthUserSnapshot = null;
+  }
 }
 
 /**
@@ -258,11 +433,10 @@ export function evaluateUserIsAdmin(user: User | null, claims?: Record<string, u
 
 /**
  * Verifica de forma síncrona si el usuario actual posee autorización de administrador
- * según los claims validados en memoria.
+ * según los claims validados en memoria por Firebase Auth.
  */
 export function isCurrentUserAdmin(): boolean {
-  const user = getCurrentUser();
-  if (!user || user.isAnonymous || user.uid !== cachedUserUid) {
+  if (!cachedAuthUserSnapshot || cachedAuthUserSnapshot.isAnonymous || cachedAuthUserSnapshot.uid !== cachedUserUid) {
     return false;
   }
   return cachedIsAdmin;
@@ -272,8 +446,7 @@ export function isCurrentUserAdmin(): boolean {
  * Retorna los claims actuales del usuario autenticado almacenados en memoria.
  */
 export function getCurrentUserClaims(): Record<string, unknown> {
-  const user = getCurrentUser();
-  if (!user || user.isAnonymous || user.uid !== cachedUserUid) {
+  if (!cachedAuthUserSnapshot || cachedAuthUserSnapshot.isAnonymous || cachedAuthUserSnapshot.uid !== cachedUserUid) {
     return {};
   }
   return { ...cachedClaims };
@@ -283,7 +456,7 @@ let latestAuthOperationId = 0;
 
 /**
  * Refresca de forma asíncrona los claims del token mediante Firebase Auth.
- * Permite recibir explícitamente el `targetUser` a evaluar (o resuelve `getCurrentUser()` por defecto).
+ * Permite recibir explícitamente el `targetUser` a evaluar (o resuelve `client.auth.currentUser` por defecto).
  * Protege contra condiciones de carrera descartando el resultado si el usuario activo cambió
  * mientras se esperaba la respuesta de red.
  */
@@ -291,11 +464,21 @@ export async function refreshCurrentUserClaims(
   forceRefresh = false,
   targetUser?: User | null
 ): Promise<boolean> {
-  const user = targetUser !== undefined ? targetUser : getCurrentUser();
+  const client =
+    authClient ??
+    (shouldAutoLoadAuth() || targetUser ? await ensureAuthInitialized().catch(() => null) : null);
+  if (!client) {
+    clearCachedAuthorization();
+    return false;
+  }
+
+  const user = targetUser !== undefined ? targetUser : client.auth.currentUser;
   if (!user || user.isAnonymous) {
     clearCachedAuthorization();
     return false;
   }
+
+  setCachedAuthUserSnapshot(user);
 
   // Si el usuario autenticado cambió respecto a la caché, invalidar inmediatamente
   if (cachedUserUid !== user.uid) {
@@ -305,24 +488,26 @@ export async function refreshCurrentUserClaims(
   }
 
   try {
-    const tokenResult = await getIdTokenResult(user, forceRefresh);
+    const tokenResult = await client.getIdTokenResult(user, forceRefresh);
 
     // Verificación post-red: comprobar que el usuario autenticado en la sesión sigue siendo
     // el mismo tras la resolución asíncrona (previene contaminación por respuestas desordenadas).
-    const activeUser = getCurrentUser();
+    const activeUser = client.auth.currentUser;
     if (activeUser?.uid !== user.uid) {
       return false;
     }
 
+    setCachedAuthUserSnapshot(activeUser);
     cachedClaims = (tokenResult.claims ?? {}) as Record<string, unknown>;
-    cachedIsAdmin = evaluateUserIsAdmin(user, cachedClaims);
+    cachedIsAdmin = evaluateUserIsAdmin(activeUser, cachedClaims);
   } catch (err) {
     if (import.meta.env.DEV) {
       console.warn('[System] No fue posible verificar la sesión:', err);
     }
-    // Solo limpiar si el usuario actual sigue siendo el que falló
-    if (getCurrentUser()?.uid === user.uid) {
-      clearCachedAuthorization();
+    // Solo limpiar privilegios si el usuario actual sigue siendo el que falló
+    if (client.auth.currentUser?.uid === user.uid) {
+      cachedIsAdmin = false;
+      cachedClaims = {};
     }
     return false;
   }
@@ -330,48 +515,111 @@ export async function refreshCurrentUserClaims(
   return cachedIsAdmin;
 }
 
+function notifyAuthStateListeners(user: User | null, isAdmin: boolean): void {
+  for (const listener of authStateListeners) {
+    listener(user, isAdmin);
+  }
+}
+
+function attachAuthStateListener(client: FirebaseAuthClient): void {
+  if (authStateUnsubscribe) {
+    return;
+  }
+
+  authStateUnsubscribe = client.onAuthStateChanged(
+    client.auth,
+    async (user) => {
+      const operationId = ++latestAuthOperationId;
+
+      // Invalidación inmediata en memoria antes de resolver claims:
+      // Evita cualquier ventana de tiempo donde privilegios del usuario anterior queden expuestos
+      clearCachedAuthorization();
+
+      if (user && !user.isAnonymous) {
+        setCachedAuthUserSnapshot(user);
+        // Confirmación real de Firebase Auth: existe usuario persistido.
+        // Es únicamente una señal para cargar Auth en futuras visitas; NO otorga privilegios.
+        writeAuthSessionHint('authenticated');
+
+        // false: reutiliza el token válido existente sin forzar petición de red redundante,
+        // permitiendo además resolución fluida en escenarios offline.
+        const isAdmin = await refreshCurrentUserClaims(false, user);
+
+        // Descartar si ocurrió otro cambio de estado de autenticación mientras se esperaba la red
+        if (operationId !== latestAuthOperationId) {
+          return;
+        }
+
+        hasReceivedInitialAuthState = true;
+        notifyAuthStateListeners(user, isAdmin);
+      } else {
+        writeAuthSessionHint('no-session');
+
+        if (operationId !== latestAuthOperationId) {
+          return;
+        }
+
+        hasReceivedInitialAuthState = true;
+        notifyAuthStateListeners(null, false);
+      }
+    },
+    (error) => {
+      if (import.meta.env.DEV) {
+        console.warn('[System] Error en el observador de autenticación:', error);
+      }
+      // Error de inicialización/conexión: mantener comportamiento fail-closed sin marcar 'no-session'.
+      clearCachedAuthorization();
+      if (readAuthSessionHint() === 'pending') {
+        writeAuthSessionHint('pending');
+      }
+      notifyAuthStateListeners(null, false);
+    }
+  );
+}
+
 /**
  * Permite suscribirse a cambios de estado de autenticación y autorización de Firebase.
- * Invalida inmediatamente el estado de autorización en memoria antes de evaluar el nuevo token,
- * garantizando un modelo fail-safe donde cualquier cambio de usuario revoca privilegios temporalmente
- * hasta que el token sea validado con éxito.
- * Protege contra condiciones de carrera entre cambios sucesivos de sesión mediante un identificador secuencial de operación.
- * Retorna una función para cancelar la suscripción.
+ * Mantiene una única suscripción subyacente a `onAuthStateChanged` y carga Auth automáticamente
+ * solo cuando el marcador propio es `'authenticated'` o `'pending'`.
+ * Retorna una función para cancelar la suscripción del listener.
  */
 export function subscribeToAuthState(
-  callback: (user: User | null, isAdmin: boolean) => void
+  callback: AuthStateListener
 ): () => void {
-  const authInstance = getAuthInstance();
-  if (!authInstance) {
+  if (!app) {
+    initFirebase();
+  }
+  if (!app || !isConfigured) {
     callback(null, false);
     return () => {};
   }
-  return onAuthStateChanged(authInstance, async (user) => {
-    const operationId = ++latestAuthOperationId;
 
-    // Invalidación inmediata en memoria antes de resolver claims:
-    // Evita cualquier ventana de tiempo donde privilegios del usuario anterior queden expuestos
-    clearCachedAuthorization();
+  authStateListeners.add(callback);
+  attachGlobalAuthListeners();
 
-    if (user && !user.isAnonymous) {
-      // false: reutiliza el token válido existente sin forzar petición de red redundante,
-      // permitiendo además resolución fluida en escenarios offline.
-      const isAdmin = await refreshCurrentUserClaims(false, user);
-
-      // Descartar si ocurrió otro cambio de estado de autenticación mientras se esperaba la red
-      if (operationId !== latestAuthOperationId) {
-        return;
-      }
-
-      callback(user, isAdmin);
-    } else {
-      if (operationId !== latestAuthOperationId) {
-        return;
-      }
-
-      callback(null, false);
+  if (authClient) {
+    if (hasReceivedInitialAuthState) {
+      const current = authClient.auth.currentUser;
+      const admin = isCurrentUserAdmin();
+      queueMicrotask(() => {
+        if (authStateListeners.has(callback)) {
+          callback(current && !current.isAnonymous ? current : null, admin);
+        }
+      });
     }
-  });
+  } else if (!authInitPromise && shouldAutoLoadAuth()) {
+    void ensureAuthInitialized().catch(() => {
+      // Mantiene el marcador ('pending' o 'authenticated') para permitir reintentos.
+      if (authStateListeners.has(callback)) {
+        callback(null, false);
+      }
+    });
+  }
+
+  return () => {
+    authStateListeners.delete(callback);
+    detachGlobalAuthListeners();
+  };
 }
 
 /**
@@ -382,12 +630,12 @@ export function subscribeToAuthState(
  * sesión para garantizar atomicidad (autenticación + autorización = sesión administrativa).
  */
 export async function signInAdmin(email: string, password: string): Promise<User> {
-  const authInstance = getAuthInstance();
-  if (!authInstance) {
+  const client = await ensureAuthInitialized();
+  if (!client) {
     throw new Error('Firebase Auth no está disponible o no se ha configurado.');
   }
 
-  const credential = await signInWithEmailAndPassword(authInstance, email.trim(), password);
+  const credential = await client.signInWithEmailAndPassword(client.auth, email.trim(), password);
   // Refrescar claims inmediatamente tras iniciar sesión pasando explícitamente el usuario autenticado
   const isAdmin = await refreshCurrentUserClaims(true, credential.user);
 
@@ -396,16 +644,31 @@ export async function signInAdmin(email: string, password: string): Promise<User
     throw new Error('AUTHORIZATION_FAILED');
   }
 
+  writeAuthSessionHint('authenticated');
   return credential.user;
 }
 
 /**
  * Cierra la sesión activa de Firebase Auth y limpia la caché de autorización en memoria.
+ * Solo actualiza el marcador a `'no-session'` tras completar el cierre correctamente.
  */
 export async function signOutAdmin(): Promise<void> {
-  const authInstance = getAuthInstance();
+  latestAuthOperationId++;
   clearCachedAuthorization();
-  if (authInstance) {
-    await signOut(authInstance);
+  const hint = readAuthSessionHint();
+
+  if (authClient || hint === 'authenticated' || hint === 'pending') {
+    try {
+      const client = await ensureAuthInitialized();
+      if (client) {
+        await client.signOut(client.auth);
+      }
+    } catch (err) {
+      // Mantiene el estado en memoria fail-closed sincronizado con la UI y conserva el marcador previo.
+      notifyAuthStateListeners(null, false);
+      throw err;
+    }
   }
+
+  writeAuthSessionHint('no-session');
 }
