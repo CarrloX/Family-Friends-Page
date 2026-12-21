@@ -28,7 +28,7 @@ export default defineConfig({
     babel({ presets: [reactCompilerPreset()] }),
     VitePWA({
       registerType: 'prompt',
-      includeAssets: ['favicon.svg', 'icons.svg', 'icons/icon.png'],
+      includeManifestIcons: false,
       manifest: {
         name: 'Steam Family - Votación de Juegos',
         short_name: 'Steam Votes',
@@ -97,34 +97,6 @@ export default defineConfig({
             },
           },
           {
-            urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-            handler: 'CacheFirst',
-            options: {
-              cacheName: 'google-fonts-stylesheets-cache',
-              expiration: {
-                maxEntries: 10,
-                maxAgeSeconds: 365 * 24 * 60 * 60, // 1 año
-              },
-              cacheableResponse: {
-                statuses: [0, 200],
-              },
-            },
-          },
-          {
-            urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-            handler: 'CacheFirst',
-            options: {
-              cacheName: 'google-fonts-webfonts-cache',
-              expiration: {
-                maxEntries: 30,
-                maxAgeSeconds: 365 * 24 * 60 * 60, // 1 año
-              },
-              cacheableResponse: {
-                statuses: [0, 200],
-              },
-            },
-          },
-          {
             urlPattern: /^https:\/\/(?:.*\.firebaseio\.com|firestore\.googleapis\.com|identitytoolkit\.googleapis\.com|securetoken\.googleapis\.com)\/.*/i,
             handler: 'NetworkOnly',
           },
@@ -143,7 +115,7 @@ export default defineConfig({
             },
           },
           {
-            urlPattern: /\/(?:favicon\.svg|icons\.svg|icons\/.*)$/i,
+            urlPattern: /\/(?:favicon\.png|icons\/.*)$/i,
             handler: 'CacheFirst',
             options: {
               cacheName: 'local-images-icons-cache',
